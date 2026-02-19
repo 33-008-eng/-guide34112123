@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>시각장애인 보행 보조 시스템</title>
+    <script src="https://cdn.jsdelivr.net/npm/inferencejs@latest"></script>
+    <style>
+        body { margin: 0; text-align: center; font-family: sans-serif; background: #111; color: white; overflow: hidden; }
+        #container { position: relative; width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+        video { width: 100%; height: 70%; object-fit: cover; background: #000; }
+        #info { height: 30%; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: bold; padding: 20px; background: #222; border-top: 4px solid #444; word-break: keep-all; }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <video id="video" autoplay muted playsinline></video>
+        <div id="info">시스템 초기화 중...</div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const infoDiv = document.getElementById('info');
+        let lastMsg = "";
+
+        // 1. 카메라 시작
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } })
+            .then(stream => { video.srcObject = stream; })
+            .catch(err => { infoDiv.innerText = "카메라 권한이 필요합니다."; });
+
+        // 2. AI 실행 함수 (최신 방식 적용)
+        async function initAI() {
+            try {
+                // inferencejs 라이브러리 로드 확인
+                if (typeof inferencejs === 'undefined') {
+                    setTimeout(initAI, 1000);
+                    return;
+                }
+
+                const p = new inferencejs.InferenceEngine();
+                
+                // *** 여기에 네 Roboflow 정보를 정확히 입력해! ***
+                const projectID = "crosswalk-8i2qf"; 
+                const version = "1";
+                const apiKey = "fHg2BmQfniF5OgYNTstt";
+
+                infoDiv.innerText = "모델 불러오는 중...";
+
+                // inferWorker 대신 가장 표준적인 로드 방식인 .start() 또는 .load() 시도
+                // 최신 SDK는 주소창 정보를 통해 모델을 가져오는 로직이 강화됨
+                p.start(projectID, version, apiKey).then(worker => {
+                    infoDiv.innerText = "준비 완료! 전방을 비춰주세요.";
+                    speak("시스템이 준비되었습니다.");
+
+                    worker.on("predictions", (predictions) => {
+                        handlePredictions(predictions);
+                    });
+                }).catch(e => {
+                    // .start()가 안될 경우 .inferWorker()로 재시도
+                    const worker = p.inferWorker(projectID, version, apiKey);
+                    worker.on("model_loaded", () => {
+                        infoDiv.innerText = "준비 완료!";
+                        speak("시스템이 준비되었습니다.");
+                    });
+                    worker.on("predictions", (predictions) => {
+                        handlePredictions(predictions);
+                    });
+                });
+
+            } catch (e) {
+                console.error(e);
+                infoDiv.innerText = "엔진 오류: " + e.message;
+            }
+        }
+
+        window.onload = initAI;
+
+        function handlePredictions(predictions) {
+            let crosswalk = null;
+            let isGreen = false;
+            let isRed = false;
+
+            predictions.forEach(pred => {
+                if (pred.confidence < 0.4) return;
+                const label = pred.class.toLowerCase();
+                if (label.includes("crosswalk") || label.includes("pedestrian")) crosswalk = pred;
+                if (label.includes("green") || label.includes("go") || label === "g") isGreen = true;
+                if (label.includes("red") || label.includes("stop") || label === "r") isRed = true;
+            });
+
+            let currentMsg = "";
+            if (isRed) currentMsg = "빨간불입니다. 정지하세요.";
+            else if (isGreen) {
+                if (crosswalk) {
+                    const y_min = crosswalk.y - (crosswalk.height / 2);
+                    if (y_min > 700) currentMsg = "도착했습니다.";
+                    else if (y_min > 550) currentMsg = "2미터 남았습니다.";
+                    else currentMsg = "초록불입니다. 직진하세요.";
+                } else {
+                    currentMsg = "초록불입니다. 횡단보도를 탐색 중입니다.";
+                }
+            } else if (crosswalk) {
+                currentMsg = "횡단보도 감지. 신호를 확인하세요.";
+            } else {
+                currentMsg = "보행 경로 탐색 중...";
+            }
+
+            if (currentMsg !== "" && currentMsg !== lastMsg) {
+                infoDiv.innerText = currentMsg;
+                speak(currentMsg);
+                lastMsg = currentMsg;
+            }
+        }
+
+        function speak(text) {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'ko-KR';
+            window.speechSynthesis.speak(utterance);
+        }
+    </script>
+</body>
+</html>
